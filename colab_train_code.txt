@@ -1,0 +1,140 @@
+Cell 1 -> Connect with Colab T4 GPU Python before proceeding
+
+import zipfile
+
+with zipfile.ZipFile("data.zip", 'r') as zip_ref:
+    zip_ref.extractall()
+
+print("Done!")
+
+
+============================================================================================
+
+Cell 2
+
+!pip install "mediapipe" "opencv-python" "torch" "torchvision" "numpy"
+
+============================================================================================
+
+Cell 3
+
+import zipfile
+import os
+
+# Path to the zip file
+zip_path = "data.zip"
+
+# Destination folder
+extract_path = "Dataset/"
+
+# Create destination folder if it doesn't exist
+os.makedirs(extract_path, exist_ok=True)
+
+# Extract
+with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+    zip_ref.extractall(extract_path)
+
+print("Extraction completed successfully!")
+
+============================================================================================
+
+Cell 4
+
+
+import os
+import numpy as np
+import torch
+from torch.utils.data import Dataset, DataLoader
+import torch.nn as nn
+import torch.nn.functional as F
+
+DATA_PATH = "/content/Dataset/data"
+ACTIONS = np.array(["NULL", "HELLO", "THANKYOU"])
+SEQUENCE_LENGTH = 30
+NUM_JOINTS = 75
+
+label_map = {label: num for num, label in enumerate(ACTIONS)}
+
+# -------- ST-GCN BLOCK -------- #
+class STGCNBlock(nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super(STGCNBlock, self).__init__()
+        self.conv = nn.Conv2d(in_channels, out_channels, kernel_size=(3, 1), padding=(1, 0))
+        self.bn = nn.BatchNorm2d(out_channels)
+
+    def forward(self, x):
+        x = self.conv(x)
+        x = self.bn(x)
+        return F.relu(x)
+
+# -------- FULL MODEL -------- #
+class STGCN_LSTM(nn.Module):
+    def __init__(self, num_classes, num_joints, in_channels=3):
+        super(STGCN_LSTM, self).__init__()
+        self.stgcn1 = STGCNBlock(in_channels, 64)
+        self.stgcn2 = STGCNBlock(64, 128)
+        self.lstm = nn.LSTM(128 * num_joints, 128, batch_first=True)
+        self.fc = nn.Linear(128, num_classes)
+
+    def forward(self, x):
+        # x shape: (N, C, T, V)
+        x = self.stgcn1(x)
+        x = self.stgcn2(x)
+
+        N, C, T, V = x.shape
+        x = x.permute(0, 2, 1, 3).contiguous()  # (N, T, C, V)
+        x = x.view(N, T, C * V)  # Flatten joints
+
+        x, _ = self.lstm(x)
+        x = x[:, -1, :]
+        return self.fc(x)
+
+class SignDataset(Dataset):
+    def __init__(self):
+        self.data = []
+        self.labels = []
+
+        for action in ACTIONS:
+            for seq in os.listdir(os.path.join(DATA_PATH, action)):
+                window = []
+                for frame_num in range(SEQUENCE_LENGTH):
+                    res = np.load(os.path.join(DATA_PATH, action, seq, f"{frame_num}.npy"))
+                    window.append(res.reshape(NUM_JOINTS, 3))
+                self.data.append(window)
+                self.labels.append(label_map[action])
+
+        self.data = torch.tensor(np.array(self.data), dtype=torch.float32)
+        self.labels = torch.tensor(self.labels, dtype=torch.long)
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, idx):
+        x = self.data[idx].permute(2, 0, 1)  # (C, T, V)
+        y = self.labels[idx]
+        return x, y
+
+dataset = SignDataset()
+loader = DataLoader(dataset, batch_size=8, shuffle=True)
+
+model = STGCN_LSTM(num_classes=len(ACTIONS), num_joints=NUM_JOINTS)
+optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+criterion = torch.nn.CrossEntropyLoss()
+
+EPOCHS = 100
+
+for epoch in range(EPOCHS):
+    total_loss = 0
+    for x, y in loader:
+        out = model(x)
+        loss = criterion(out, y)
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item()
+
+    print(f"Epoch {epoch+1}/{EPOCHS}, Loss: {total_loss/len(loader):.4f}")
+
+torch.save(model.state_dict(), "sign_model.pth")
+print("Model saved!")

@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bi-Directional Sign Recognition System</title>
+  <meta name="description" content="Real-time Indian Sign Language recognition powered by ST-GCN + LSTM deep learning." />
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+
+  <style>
+    :root { --brand: #10b981; }
+    body { font-family: 'Poppins', sans-serif; }
+
+    /* ── Nav active ── */
+    .nav-active { background: rgb(16 185 129 / .12); color: var(--brand); }
+
+    /* ── Camera feed ── */
+    #cameraFeed {
+      width: 100%; aspect-ratio: 16/9;
+      object-fit: cover; border-radius: 0.75rem;
+      background: #0f172a; display: block;
+    }
+
+    /* ── Prediction badge pulse ── */
+    @keyframes pulse-ring {
+      0%   { box-shadow: 0 0 0 0   rgb(16 185 129 / .5); }
+      70%  { box-shadow: 0 0 0 12px rgb(16 185 129 / 0); }
+      100% { box-shadow: 0 0 0 0   rgb(16 185 129 / 0); }
+    }
+    .pulse { animation: pulse-ring 1.4s cubic-bezier(.2,.6,.4,1) infinite; }
+
+    /* ── Sentence box ── */
+    #sentenceBox { min-height: 3.5rem; max-height: 7rem; overflow-y: auto; word-break: break-word; }
+
+    /* ── Translated box ── */
+    #translatedBox {
+      transition: all 0.3s ease;
+    }
+    #translatedBox .translated-lang-flag {
+      font-size: 1.1rem;
+    }
+
+    /* ── Language toggle pills ── */
+    .lang-pill {
+      padding: 0.35rem 1rem;
+      border-radius: 9999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: all .18s ease;
+      background: #f1f5f9;
+      color: #64748b;
+    }
+    .lang-pill:hover { background: #e2e8f0; }
+    .lang-pill.active {
+      background: #10b981;
+      color: #fff;
+      border-color: #059669;
+      box-shadow: 0 2px 8px rgb(16 185 129 / .35);
+    }
+
+    /* ── Speak button glow ── */
+    #speakBtn { transition: box-shadow .2s; }
+    #speakBtn:not(:disabled):hover { box-shadow: 0 0 0 4px rgb(16 185 129 / .25); }
+
+    /* ── Enter-key hint badge ── */
+    .kbd {
+      display: inline-flex; align-items: center; justify-content: center;
+      background: #f1f5f9; border: 1.5px solid #cbd5e1;
+      border-radius: 4px; padding: 0 6px;
+      font-size: 0.7rem; font-family: monospace;
+      color: #475569; line-height: 1.6;
+    }
+  </style>
+</head>
+
+<body class="bg-stone-100 min-h-screen flex flex-col">
+
+<!-- ═══════════════════════ HEADER ═══════════════════════ -->
+<header class="sticky top-0 z-40 bg-white/80 backdrop-blur border-b border-stone-200">
+  <div class="max-w-6xl mx-auto flex items-center justify-between px-4 py-3">
+
+    <div class="flex items-center gap-3">
+      <div class="h-10 w-10 rounded-xl grid place-items-center bg-emerald-100 text-emerald-600">
+        <i class="fa-solid fa-hands"></i>
+      </div>
+      <div>
+        <p class="text-xs text-stone-500 leading-none">AI Communication Interface</p>
+        <h1 class="text-base font-semibold text-stone-800 leading-none">Bi-Directional Sign Recognition</h1>
+      </div>
+    </div>
+
+    <nav class="hidden sm:flex items-center gap-1">
+      <button data-tab="recognition" class="tab-btn nav-active px-4 py-2 rounded-full text-sm font-medium transition">
+        <i class="fa-solid fa-hands mr-1"></i>Recognition
+      </button>
+      <button data-tab="capture" class="tab-btn px-4 py-2 rounded-full text-sm text-stone-600 hover:text-emerald-600 hover:bg-emerald-50 transition">
+        <i class="fa-solid fa-camera mr-1"></i>Data Capture
+      </button>
+      <button data-tab="voice" class="tab-btn px-4 py-2 rounded-full text-sm text-stone-600 hover:text-emerald-600 hover:bg-emerald-50 transition">
+        <i class="fa-solid fa-microphone mr-1"></i>Voice to Sign
+      </button>
+    </nav>
+  </div>
+</header>
+
+<!-- ═══════════════════════ MAIN ═══════════════════════ -->
+<main class="flex-1 max-w-6xl mx-auto w-full px-4 py-8">
+
+  <!-- ══ SIGN RECOGNITION TAB ══ -->
+  <section id="tab-recognition" class="tab-panel">
+    <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
+
+      <!-- ── Camera column (3/5) ── -->
+      <div class="lg:col-span-3 space-y-4">
+        <div class="bg-white rounded-2xl shadow border border-stone-200 overflow-hidden">
+          <div class="px-5 py-4 border-b border-stone-100 flex items-center justify-between">
+            <h2 class="font-semibold text-stone-800">
+              <i class="fa-solid fa-video text-emerald-500 mr-2"></i>Live Camera Feed
+            </h2>
+            <span id="statusBadge" class="text-xs font-semibold px-3 py-1 rounded-full bg-stone-100 text-stone-500">
+              Idle
+            </span>
+          </div>
+
+          <div class="p-4">
+            <!-- Camera placeholder / MJPEG frame -->
+            <div id="cameraOverlay" class="relative bg-slate-900 rounded-xl overflow-hidden" style="aspect-ratio:16/9">
+              <div id="cameraPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center gap-3">
+                <div class="h-16 w-16 rounded-full bg-slate-800 grid place-items-center text-2xl text-emerald-400">
+                  <i class="fa-solid fa-camera-slash"></i>
+                </div>
+                <p class="text-slate-400 text-sm">Camera inactive — click <strong>Start Recognition</strong></p>
+              </div>
+              <img id="cameraFeed" src="" alt="Live sign recognition camera feed" class="hidden w-full h-full object-cover" />
+            </div>
+
+            <!-- Controls -->
+            <div class="mt-4 flex flex-wrap gap-3">
+              <button id="startBtn"
+                class="flex-1 bg-emerald-600 text-white font-semibold px-5 py-2.5 rounded-full hover:bg-emerald-700 transition text-sm">
+                <i class="fa-solid fa-play mr-1"></i>Start Recognition
+              </button>
+              <button id="stopBtn" disabled
+                class="flex-1 bg-stone-200 text-stone-400 font-semibold px-5 py-2.5 rounded-full transition text-sm cursor-not-allowed">
+                <i class="fa-solid fa-stop mr-1"></i>Stop
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Prediction + Sentence panel (2/5) ── -->
+      <div class="lg:col-span-2 space-y-4">
+
+        <!-- Current prediction card -->
+        <div class="bg-white rounded-2xl shadow border border-stone-200 p-5 space-y-3">
+          <h2 class="font-semibold text-stone-800">
+            <i class="fa-solid fa-bolt text-emerald-500 mr-2"></i>Current Prediction
+          </h2>
+
+          <div class="flex items-center justify-center">
+            <div id="predBadge"
+              class="h-28 w-28 rounded-full bg-emerald-50 border-4 border-emerald-200 grid place-items-center">
+              <span id="predWord" class="text-2xl font-bold text-emerald-700 tracking-wide">—</span>
+            </div>
+          </div>
+
+          <p class="text-center text-xs text-stone-400">
+            Press <span class="kbd">Enter</span> or click <strong>Add Word</strong> to capture
+          </p>
+        </div>
+
+        <!-- Sentence builder card -->
+        <div class="bg-white rounded-2xl shadow border border-stone-200 p-5 space-y-3">
+          <h2 class="font-semibold text-stone-800">
+            <i class="fa-solid fa-spell-check text-emerald-500 mr-2"></i>Sentence Builder
+          </h2>
+
+          <div id="sentenceBox"
+            class="bg-stone-50 border border-stone-200 rounded-xl px-4 py-3 text-stone-700 text-sm leading-relaxed">
+            <span id="sentenceText" class="italic text-stone-400">No words added yet…</span>
+          </div>
+
+          <!-- Translated sentence (shown after Speak) -->
+          <div id="translatedBox" class="hidden bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl px-4 py-3 text-sm space-y-1">
+            <div class="flex items-center justify-between">
+              <p class="text-xs text-emerald-600 font-semibold">
+                <i class="fa-solid fa-language mr-1"></i>
+                Translated — <span id="translatedLangLabel" class="text-emerald-700">—</span>
+              </p>
+              <span id="translatedLangFlag" class="translated-lang-flag"></span>
+            </div>
+            <p id="translatedText" class="text-emerald-900 font-semibold text-base tracking-wide"></p>
+          </div>
+
+          <div class="flex gap-2">
+            <button id="addWordBtn" disabled
+              class="flex-1 bg-emerald-600 text-white text-sm font-semibold px-4 py-2 rounded-full hover:bg-emerald-700 transition disabled:opacity-40 disabled:cursor-not-allowed">
+              <i class="fa-solid fa-plus mr-1"></i>Add Word
+            </button>
+            <button id="clearBtn"
+              class="px-4 py-2 rounded-full border border-stone-300 text-stone-600 text-sm hover:bg-stone-100 transition">
+              <i class="fa-solid fa-trash-can mr-1"></i>Clear
+            </button>
+          </div>
+        </div>
+
+        <!-- Language + Speak card -->
+        <div class="bg-white rounded-2xl shadow border border-stone-200 p-5 space-y-3">
+          <h2 class="font-semibold text-stone-800">
+            <i class="fa-solid fa-language text-emerald-500 mr-2"></i>Output Language
+          </h2>
+
+          <!-- Language toggle pills -->
+          <div class="flex gap-2 flex-wrap">
+            <button class="recog-lang-pill lang-pill active" data-lang="english" id="lang-english">
+              🇬🇧 English
+            </button>
+            <button class="recog-lang-pill lang-pill" data-lang="hindi" id="lang-hindi">
+              🇮🇳 Hindi
+            </button>
+            <button class="recog-lang-pill lang-pill" data-lang="tamil" id="lang-tamil">
+              🌺 Tamil
+            </button>
+          </div>
+
+          <!-- Selected language display -->
+          <p class="text-xs text-stone-500">
+            Selected: <span id="selectedLangLabel" class="font-semibold text-emerald-700">English</span>
+            — sentence will be translated &amp; spoken in this language.
+          </p>
+
+          <!-- Speak button -->
+          <button id="speakBtn" disabled
+            class="w-full bg-emerald-600 text-white text-sm font-semibold px-4 py-2.5 rounded-full hover:bg-emerald-700 transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2">
+            <i class="fa-solid fa-volume-high"></i> Speak Sentence
+          </button>
+
+          <div id="speakStatus" class="hidden text-xs text-center text-emerald-700 font-medium">
+            <i class="fa-solid fa-spinner fa-spin mr-1"></i>Speaking…
+          </div>
+        </div>
+
+        <!-- Quick tips -->
+        <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-800 space-y-1">
+          <p class="font-semibold mb-1"><i class="fa-solid fa-circle-info mr-1"></i>Keyboard Shortcuts</p>
+          <p><span class="kbd">Enter</span> — Add current prediction to sentence</p>
+          <p><span class="kbd">Esc</span> — Clear sentence</p>
+          <p><span class="kbd">T</span> — Speak sentence aloud</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ══ DATA CAPTURE TAB ══ -->
+  <section id="tab-capture" class="tab-panel hidden">
+    <div class="max-w-lg mx-auto bg-white rounded-2xl shadow border border-stone-200 overflow-hidden">
+      <div class="px-6 py-5 border-b border-stone-100">
+        <h2 class="text-xl font-semibold text-stone-800">
+          <i class="fa-solid fa-camera text-emerald-500 mr-2"></i>Data Capture
+        </h2>
+        <p class="text-sm text-stone-500 mt-0.5">Record and label new sign gestures for training.</p>
+      </div>
+      <div class="p-6 space-y-4">
+        <p class="text-sm text-stone-600">
+          This will open the data capture script in a background process to collect new training samples.
+        </p>
+        <button id="dataCaptureBtn"
+          class="w-full bg-emerald-600 text-white font-semibold px-5 py-3 rounded-full hover:bg-emerald-700 transition">
+          <i class="fa-solid fa-circle-dot mr-2"></i>Start Data Capture
+        </button>
+        <div id="captureStatus" class="hidden text-sm text-center text-emerald-700 font-medium">
+          <i class="fa-solid fa-spinner fa-spin mr-1"></i>Data capture process started…
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ VOICE-TO-SIGN TAB ══ -->
+  <section id="tab-voice" class="tab-panel hidden">
+    <div class="max-w-2xl mx-auto space-y-4">
+
+      <!-- Header card -->
+      <div class="bg-white rounded-2xl shadow border border-stone-200 overflow-hidden">
+        <div class="px-6 py-5 border-b border-stone-100">
+          <h2 class="text-xl font-semibold text-stone-800">
+            <i class="fa-solid fa-microphone text-emerald-500 mr-2"></i>Voice to Sign
+          </h2>
+          <p class="text-sm text-stone-500 mt-0.5">Speak in Tamil, Hindi, or English — see the ISL signs on this page.</p>
+        </div>
+        <div class="p-6 space-y-4">
+
+          <!-- ── Text input section ── -->
+          <div class="space-y-2">
+            <label for="textSignInput" class="block text-sm font-semibold text-stone-700">
+              <i class="fa-solid fa-keyboard text-emerald-500 mr-1"></i>Type a sentence
+            </label>
+            <div class="flex gap-2">
+              <input
+                id="textSignInput"
+                type="text"
+                placeholder="e.g. hello how are you…"
+                class="flex-1 border border-stone-300 rounded-full px-4 py-2.5 text-sm text-stone-800 placeholder-stone-400 outline-none focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 transition"
+              />
+              <button id="textSignBtn"
+                class="bg-emerald-600 text-white font-semibold px-5 py-2.5 rounded-full hover:bg-emerald-700 transition flex items-center gap-2 text-sm whitespace-nowrap">
+                <i class="fa-solid fa-hand-sparkles"></i> Show Signs
+              </button>
+            </div>
+            <p class="text-xs text-stone-400">Press <span class="kbd">Enter</span> or click <strong>Show Signs</strong> to display ISL symbols word by word.</p>
+          </div>
+
+          <!-- Divider -->
+          <div class="flex items-center gap-3">
+            <div class="flex-1 h-px bg-stone-200"></div>
+            <span class="text-xs text-stone-400 font-semibold uppercase tracking-wide">or use microphone</span>
+            <div class="flex-1 h-px bg-stone-200"></div>
+          </div>
+
+          <!-- Mic button -->
+          <button id="generateSignBtn"
+            class="w-full bg-emerald-600 text-white font-semibold px-5 py-3 rounded-full hover:bg-emerald-700 transition flex items-center justify-center gap-2">
+            <i class="fa-solid fa-microphone-lines"></i> Start Listening
+          </button>
+
+          <!-- Status bar -->
+          <div id="voiceStatus" class="hidden rounded-xl px-4 py-3 bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 text-center font-medium">
+            <i class="fa-solid fa-spinner fa-spin mr-1"></i><span id="voiceStatusText">Listening… speak now</span>
+          </div>
+
+          <!-- Result: recognized + translated text -->
+          <div id="voiceResult" class="hidden space-y-2">
+            <div class="rounded-xl bg-stone-50 border border-stone-200 px-4 py-3 text-sm">
+              <p class="text-xs text-stone-400 font-semibold mb-1">YOU SAID (<span id="voiceLang"></span>)</p>
+              <p id="voiceRecognized" class="text-stone-800 font-medium"></p>
+            </div>
+            <div class="rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-sm">
+              <p class="text-xs text-blue-400 font-semibold mb-1">ENGLISH TRANSLATION</p>
+              <p id="voiceTranslated" class="text-blue-900 font-medium"></p>
+            </div>
+
+            <!-- Translated output (mirrors Recognition page translatedBox) -->
+            <div id="voiceTranslatedBox" class="hidden bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl px-4 py-3 text-sm space-y-1">
+              <div class="flex items-center justify-between">
+                <p class="text-xs text-emerald-600 font-semibold">
+                  <i class="fa-solid fa-language mr-1"></i>
+                  Translated — <span id="voiceTranslatedLangLabel">—</span>
+                </p>
+                <span id="voiceTranslatedLangFlag" class="text-lg"></span>
+              </div>
+              <p id="voiceTranslatedText" class="text-emerald-900 font-semibold text-base tracking-wide"></p>
+            </div>
+          </div>
+
+          <!-- Error / unclear message -->
+          <div id="voiceError" class="hidden rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700 text-center">
+            <i class="fa-solid fa-circle-exclamation mr-1"></i><span id="voiceErrorText"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sign slideshow -->
+      <div id="signSlideshow" class="hidden bg-white rounded-2xl shadow border border-stone-200 p-6">
+        <p class="text-xs text-stone-400 font-semibold mb-4 uppercase tracking-wide">
+          <i class="fa-solid fa-hand-peace mr-1 text-emerald-500"></i>Sign Language Output
+        </p>
+
+        <!-- Word chips -->
+        <div id="signWordChips" class="flex flex-wrap gap-2 mb-5"></div>
+
+        <!-- Image display -->
+        <div class="flex flex-col items-center gap-3">
+          <!-- Image box — shows image OR styled word-card fallback -->
+          <div id="signImageBox"
+            class="w-72 h-72 rounded-2xl border-4 border-emerald-300 bg-emerald-50 overflow-hidden flex items-center justify-center relative">
+            <img id="signImage" src="" alt=""
+              class="w-full h-full object-contain hidden" />
+            <!-- Fallback: word displayed as a large styled card -->
+            <div id="signFallback" class="hidden flex-col items-center justify-center gap-3 p-6 text-center">
+              <i class="fa-solid fa-hands text-emerald-300 text-6xl"></i>
+              <p id="signFallbackWord"
+                class="text-3xl font-black text-emerald-700 tracking-widest uppercase"></p>
+              <p class="text-xs text-stone-400">No image available for this word</p>
+            </div>
+          </div>
+
+          <p id="signWordLabel" class="text-lg font-bold text-emerald-700 tracking-wide"></p>
+
+          <!-- Prev / Next controls -->
+          <div class="flex gap-3 items-center">
+            <button id="signPrev"
+              class="bg-stone-100 hover:bg-stone-200 rounded-full px-4 py-2 text-sm font-semibold transition">
+              <i class="fa-solid fa-chevron-left"></i> Prev
+            </button>
+            <span id="signCounter" class="text-xs text-stone-400"></span>
+            <button id="signNext"
+              class="bg-emerald-600 hover:bg-emerald-700 text-white rounded-full px-4 py-2 text-sm font-semibold transition">
+              Next <i class="fa-solid fa-chevron-right"></i>
+            </button>
+          </div>
+
+          <!-- Auto-play progress bar -->
+          <div class="w-full bg-stone-100 rounded-full h-1.5">
+            <div id="signProgress" class="bg-emerald-500 h-1.5 rounded-full transition-all duration-500"
+              style="width:0%"></div>
+          </div>
+          <p class="text-xs text-stone-400">Auto-advances every 3 s &nbsp;|&nbsp; Use Prev / Next for manual control</p>
+        </div>
+      </div>
+
+      <!-- Language + Speak card (mirrors Recognition page) -->
+      <div id="voiceLangCard" class="hidden bg-white rounded-2xl shadow border border-stone-200 p-5 space-y-3">
+        <h2 class="font-semibold text-stone-800">
+          <i class="fa-solid fa-language text-emerald-500 mr-2"></i>Output Language
+        </h2>
+
+        <!-- Language toggle pills -->
+        <div class="flex gap-2 flex-wrap">
+          <button class="voice-lang-pill lang-pill active" data-vlang="english" id="vlang-english">
+            🇬🇧 English
+          </button>
+          <button class="voice-lang-pill lang-pill" data-vlang="hindi" id="vlang-hindi">
+            🇮🇳 Hindi
+          </button>
+          <button class="voice-lang-pill lang-pill" data-vlang="tamil" id="vlang-tamil">
+            🌺 Tamil
+          </button>
+        </div>
+
+        <!-- Selected language display -->
+        <p class="text-xs text-stone-500">
+          Selected: <span id="voiceSelectedLangLabel" class="font-semibold text-emerald-700">English</span>
+          — text will be translated &amp; spoken in this language.
+        </p>
+
+        <!-- Speak button -->
+        <button id="voiceSpeakBtn"
+          class="w-full bg-emerald-600 text-white text-sm font-semibold px-4 py-2.5 rounded-full hover:bg-emerald-700 transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-volume-high"></i> Speak in Selected Language
+        </button>
+
+        <div id="voiceSpeakStatus" class="hidden text-xs text-center text-emerald-700 font-medium">
+          <i class="fa-solid fa-spinner fa-spin mr-1"></i>Speaking…
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+</main>
+
+<footer class="py-6 text-center text-xs text-stone-400">
+  © <span id="year"></span> • Bi-Directional Sign Recognition System
+</footer>
+
+
+<script>
+// ── Utilities ─────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+$('year').textContent = new Date().getFullYear();
+
+// ── Tab switching ─────────────────────────────────────────────────────────────
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+    document.querySelectorAll('.tab-btn').forEach(b => {
+      b.classList.remove('nav-active', 'text-emerald-600');
+      b.classList.add('text-stone-600');
+    });
+    $('tab-' + target).classList.remove('hidden');
+    btn.classList.add('nav-active');
+    btn.classList.remove('text-stone-600');
+  });
+});
+
+// ── Language toggle ───────────────────────────────────────────────────────────
+let selectedLanguage = 'english';
+const langLabels = { english: 'English', hindi: 'Hindi', tamil: 'Tamil' };
+
+document.querySelectorAll('.recog-lang-pill').forEach(pill => {
+  pill.addEventListener('click', () => {
+    document.querySelectorAll('.recog-lang-pill').forEach(p => p.classList.remove('active'));
+    pill.classList.add('active');
+    selectedLanguage = pill.dataset.lang;
+    $('selectedLangLabel').textContent = langLabels[selectedLanguage];
+    // Re-translate the current sentence in the new language instantly
+    updateTranslation();
+  });
+});
+
+// ── Recognition: start / stop ─────────────────────────────────────────────────
+let polling = null;
+
+$('startBtn').addEventListener('click', async () => {
+  $('startBtn').disabled = true;
+  $('startBtn').innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>Starting…';
+
+  try {
+    await fetch('/api/start-recognition', { method: 'POST' });
+
+    // Show MJPEG stream
+    const feed = $('cameraFeed');
+    feed.src = '/api/video-feed';
+    feed.classList.remove('hidden');
+    $('cameraPlaceholder').classList.add('hidden');
+
+    // Update UI
+    $('statusBadge').textContent = 'Live';
+    $('statusBadge').className = 'text-xs font-semibold px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 pulse';
+    $('startBtn').innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>Running';
+    $('stopBtn').disabled = false;
+    $('stopBtn').className = 'flex-1 bg-rose-500 text-white font-semibold px-5 py-2.5 rounded-full hover:bg-rose-600 transition text-sm';
+    $('addWordBtn').disabled = false;
+    $('speakBtn').disabled = false;
+
+    startPolling();
+  } catch (err) {
+    console.error(err);
+    resetStartBtn();
+  }
+});
+
+$('stopBtn').addEventListener('click', async () => {
+  await fetch('/api/stop-recognition', { method: 'POST' });
+  stopPolling();
+  resetUI();
+});
+
+function resetStartBtn() {
+  $('startBtn').disabled = false;
+  $('startBtn').innerHTML = '<i class="fa-solid fa-play mr-1"></i>Start Recognition';
+}
+
+function resetUI() {
+  const feed = $('cameraFeed');
+  feed.src = '';
+  feed.classList.add('hidden');
+  $('cameraPlaceholder').classList.remove('hidden');
+  $('statusBadge').textContent = 'Idle';
+  $('statusBadge').className = 'text-xs font-semibold px-3 py-1 rounded-full bg-stone-100 text-stone-500';
+  resetStartBtn();
+  $('stopBtn').disabled = true;
+  $('stopBtn').className = 'flex-1 bg-stone-200 text-stone-400 font-semibold px-5 py-2.5 rounded-full transition text-sm cursor-not-allowed';
+  $('addWordBtn').disabled = true;
+  $('speakBtn').disabled = true;
+  $('predWord').textContent = '—';
+  $('predBadge').className = 'h-28 w-28 rounded-full bg-emerald-50 border-4 border-emerald-200 grid place-items-center';
+}
+
+// ── Polling ────────────────────────────────────────────────────────────────────
+function startPolling() {
+  polling = setInterval(async () => {
+    try {
+      const res = await fetch('/api/recognition-state');
+      const data = await res.json();
+
+      const word = data.prediction || '...';
+      $('predWord').textContent = word;
+
+      if (word !== '...' && word !== 'NULL') {
+        $('predBadge').className = 'h-28 w-28 rounded-full bg-emerald-100 border-4 border-emerald-400 grid place-items-center pulse';
+      } else {
+        $('predBadge').className = 'h-28 w-28 rounded-full bg-emerald-50 border-4 border-emerald-200 grid place-items-center';
+      }
+
+      updateSentenceDisplay(data.sentence || '');
+
+      if (!data.running) { stopPolling(); resetUI(); }
+    } catch (e) { /* ignore */ }
+  }, 400);
+}
+
+function stopPolling() {
+  if (polling) { clearInterval(polling); polling = null; }
+}
+
+// ── Sentence builder ──────────────────────────────────────────────────────────
+function updateSentenceDisplay(text) {
+  const el = $('sentenceText');
+  if (text.trim()) {
+    el.textContent = text;
+    el.classList.remove('italic', 'text-stone-400');
+    el.classList.add('text-stone-700');
+  } else {
+    el.textContent = 'No words added yet…';
+    el.classList.add('italic', 'text-stone-400');
+    el.classList.remove('text-stone-700');
+  }
+}
+
+function clearTranslatedBox() {
+  $('translatedBox').classList.add('hidden');
+  $('translatedText').textContent = '';
+  $('translatedLangLabel').textContent = '—';
+  $('translatedLangFlag').textContent = '';
+}
+
+async function addWord() {
+  const res = await fetch('/api/add-word', { method: 'POST' });
+  const data = await res.json();
+  updateSentenceDisplay(data.sentence || '');
+  // Immediately translate the updated sentence
+  if (data.sentence && data.sentence.trim()) {
+    await updateTranslation();
+  }
+}
+
+// ── Live translation ──────────────────────────────────────────────────────────
+async function updateTranslation() {
+  const sentText = $('sentenceText').textContent.trim();
+  if (!sentText || sentText === 'No words added yet…') {
+    clearTranslatedBox();
+    return;
+  }
+  try {
+    const res = await fetch('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language: selectedLanguage })
+    });
+    const data = await res.json();
+    if (data.translated) {
+      $('translatedText').textContent      = data.translated;
+      $('translatedLangLabel').textContent = langLabels[selectedLanguage];
+      $('translatedLangFlag').textContent  = langFlags[selectedLanguage] || '';
+      $('translatedBox').classList.remove('hidden');
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function clearSentence() {
+  await fetch('/api/clear-sentence', { method: 'POST' });
+  updateSentenceDisplay('');
+  clearTranslatedBox();
+}
+
+$('addWordBtn').addEventListener('click', addWord);
+$('clearBtn').addEventListener('click', clearSentence);
+
+// ── Speak button ──────────────────────────────────────────────────────────────
+$('speakBtn').addEventListener('click', async () => {
+  await triggerSpeak();
+});
+
+// Language flag map
+const langFlags = { english: '🇬🇧', hindi: '🇮🇳', tamil: '🌺' };
+
+async function triggerSpeak() {
+  $('speakStatus').classList.remove('hidden');
+  $('speakStatus').innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>Translating &amp; speaking…';
+  try {
+    const res = await fetch('/api/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language: selectedLanguage })
+    });
+    const data = await res.json();
+
+    if (data.status === 'empty') {
+      $('speakStatus').innerHTML = '<i class="fa-solid fa-exclamation-circle mr-1"></i>Sentence is empty — add a word first.';
+      setTimeout(() => $('speakStatus').classList.add('hidden'), 3000);
+      return;
+    }
+
+    // Always show the translated/output sentence below the sentence builder
+    const translated = data.translated || data.original || '';
+    const langLabel  = langLabels[selectedLanguage] || selectedLanguage;
+    const langFlag   = langFlags[selectedLanguage]  || '';
+    if (translated) {
+      $('translatedText').textContent      = translated;
+      $('translatedLangLabel').textContent = langLabel;
+      $('translatedLangFlag').textContent  = langFlag;
+      $('translatedBox').classList.remove('hidden');
+    }
+
+    $('speakStatus').innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>Spoken!';
+    // Refresh the translated box after speaking
+    await updateTranslation();
+  } catch (e) { console.error(e); }
+  setTimeout(() => {
+    $('speakStatus').classList.add('hidden');
+    $('speakStatus').innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>Translating &amp; speaking…';
+  }, 4000);
+}
+
+// ── Keyboard shortcuts (mirrors original OpenCV key bindings) ──────────────────
+document.addEventListener('keydown', async (e) => {
+  // Only fire when recognition is running (addWordBtn enabled)
+  if ($('addWordBtn').disabled) return;
+
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    await addWord();
+  } else if (e.key === 'Escape') {
+    await clearSentence();
+  } else if (e.key.toLowerCase() === 't') {
+    await triggerSpeak();
+  }
+});
+
+// ── Data Capture ──────────────────────────────────────────────────────────────
+$('dataCaptureBtn').addEventListener('click', async () => {
+  $('captureStatus').classList.remove('hidden');
+  try { await fetch('/api/data-capture', { method: 'POST' }); } catch (e) { console.error(e); }
+  setTimeout(() => $('captureStatus').classList.add('hidden'), 4000);
+});
+
+// ── Voice to Sign ─────────────────────────────────────────────────────────────
+let signSigns  = [];   // [{word, image_url, found}]
+let signIndex  = 0;
+let signTimer  = null;
+
+function renderSign(idx) {
+  const s = signSigns[idx];
+  if (!s) return;
+
+  // Word chips — highlight active
+  document.querySelectorAll('.sign-chip').forEach((c, i) => {
+    c.classList.toggle('bg-emerald-600', i === idx);
+    c.classList.toggle('text-white',     i === idx);
+    c.classList.toggle('bg-stone-100',   i !== idx);
+  });
+
+  $('signWordLabel').textContent = s.word;
+  $('signCounter').textContent   = `${idx + 1} / ${signSigns.length}`;
+  $('signProgress').style.width  = `${((idx + 1) / signSigns.length) * 100}%`;
+
+  if (s.found && s.image_url) {
+    // Show real sign image
+    $('signImage').src = s.image_url + '?t=' + Date.now(); // cache-bust
+    $('signImage').alt = s.word;
+    $('signImage').classList.remove('hidden');
+    $('signFallback').classList.add('hidden');
+    $('signFallback').style.display = '';
+    $('signImageBox').classList.remove('border-amber-300', 'bg-amber-50');
+    $('signImageBox').classList.add('border-emerald-300', 'bg-emerald-50');
+  } else {
+    // Show styled word-card fallback
+    $('signImage').classList.add('hidden');
+    $('signFallback').classList.remove('hidden');
+    $('signFallback').style.display = 'flex';
+    $('signFallbackWord').textContent = s.word;
+    $('signImageBox').classList.remove('border-emerald-300', 'bg-emerald-50');
+    $('signImageBox').classList.add('border-amber-300', 'bg-amber-50');
+  }
+}
+
+function startSlideshow() {
+  clearInterval(signTimer);
+  signIndex = 0;
+  renderSign(0);
+  signTimer = setInterval(() => {
+    signIndex = (signIndex + 1) % signSigns.length;
+    renderSign(signIndex);
+  }, 3000);
+}
+
+$('signPrev').addEventListener('click', () => {
+  clearInterval(signTimer);
+  signIndex = (signIndex - 1 + signSigns.length) % signSigns.length;
+  renderSign(signIndex);
+});
+$('signNext').addEventListener('click', () => {
+  clearInterval(signTimer);
+  signIndex = (signIndex + 1) % signSigns.length;
+  renderSign(signIndex);
+});
+
+$('generateSignBtn').addEventListener('click', async () => {
+  // Reset UI
+  $('voiceResult').classList.add('hidden');
+  $('voiceError').classList.add('hidden');
+  $('signSlideshow').classList.add('hidden');
+  clearInterval(signTimer);
+
+  $('voiceStatus').classList.remove('hidden');
+  $('voiceStatusText').textContent = 'Listening… speak now (Tamil / Hindi / English)';
+  $('generateSignBtn').disabled = true;
+
+  try {
+    const res  = await fetch('/api/voice-sign', { method: 'POST' });
+    const data = await res.json();
+
+    $('voiceStatus').classList.add('hidden');
+    $('generateSignBtn').disabled = false;
+
+    if (data.status === 'success') {
+      // Show recognized + translated text
+      $('voiceLang').textContent       = data.language || 'Unknown';
+      $('voiceRecognized').textContent = data.recognized;
+      $('voiceTranslated').textContent = data.translated;
+      voiceCurrentText = data.translated || data.recognized || '';
+      $('voiceResult').classList.remove('hidden');
+      await voiceUpdateTranslation();
+
+      // Build slideshow
+      signSigns = data.signs || [];
+      if (signSigns.length > 0) {
+        // Build word chips
+        const chips = $('signWordChips');
+        chips.innerHTML = '';
+        signSigns.forEach((s, i) => {
+          const chip = document.createElement('span');
+          chip.textContent = s.word;
+          chip.className   = `sign-chip px-3 py-1 rounded-full text-sm font-semibold cursor-pointer transition ${i === 0 ? 'bg-emerald-600 text-white' : 'bg-stone-100'}`;
+          chip.addEventListener('click', () => { clearInterval(signTimer); signIndex = i; renderSign(i); });
+          chips.appendChild(chip);
+        });
+        $('signSlideshow').classList.remove('hidden');
+        $('voiceLangCard').classList.remove('hidden');
+        startSlideshow();
+      }
+    } else if (data.status === 'unclear') {
+      $('voiceLangCard').classList.add('hidden');
+      $('voiceErrorText').textContent = 'Could not understand. Please speak clearly and try again.';
+      $('voiceError').classList.remove('hidden');
+    } else {
+      $('voiceLangCard').classList.add('hidden');
+      $('voiceErrorText').textContent = data.message || 'An error occurred.';
+      $('voiceError').classList.remove('hidden');
+    }
+  } catch (e) {
+    $('voiceStatus').classList.add('hidden');
+    $('generateSignBtn').disabled = false;
+    $('voiceErrorText').textContent = 'Network error. Is the server running?';
+    $('voiceError').classList.remove('hidden');
+  }
+});
+
+// ── Text to Sign ──────────────────────────────────────────────────────────────
+async function handleTextSign() {
+  const input = $('textSignInput');
+  const text  = input.value.trim();
+  if (!text) {
+    input.focus();
+    return;
+  }
+
+  // Reset result areas
+  $('voiceResult').classList.add('hidden');
+  $('voiceError').classList.add('hidden');
+  $('signSlideshow').classList.add('hidden');
+  clearInterval(signTimer);
+
+  $('voiceStatus').classList.remove('hidden');
+  $('voiceStatusText').textContent = 'Looking up signs for: "' + text + '"…';
+  $('textSignBtn').disabled = true;
+
+  try {
+    const res  = await fetch('/api/text-sign', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ text })
+    });
+    const data = await res.json();
+
+    $('voiceStatus').classList.add('hidden');
+    $('textSignBtn').disabled = false;
+
+    if (data.status === 'success') {
+      // Show the typed text as "you said"
+      $('voiceLang').textContent       = 'Text';
+      $('voiceRecognized').textContent = text;
+      $('voiceTranslated').textContent = data.translated || text;
+      voiceCurrentText = data.translated || text;
+      $('voiceResult').classList.remove('hidden');
+      await voiceUpdateTranslation();
+
+      signSigns = data.signs || [];
+      if (signSigns.length > 0) {
+        const chips = $('signWordChips');
+        chips.innerHTML = '';
+        signSigns.forEach((s, i) => {
+          const chip = document.createElement('span');
+          chip.textContent = s.word;
+          chip.className   = `sign-chip px-3 py-1 rounded-full text-sm font-semibold cursor-pointer transition ${i === 0 ? 'bg-emerald-600 text-white' : 'bg-stone-100'}`;
+          chip.addEventListener('click', () => { clearInterval(signTimer); signIndex = i; renderSign(i); });
+          chips.appendChild(chip);
+        });
+        $('signSlideshow').classList.remove('hidden');
+        $('voiceLangCard').classList.remove('hidden');
+        startSlideshow();
+      }
+    } else {
+      $('voiceLangCard').classList.add('hidden');
+      $('voiceErrorText').textContent = data.message || 'No signs found for that text.';
+      $('voiceError').classList.remove('hidden');
+    }
+  } catch (e) {
+    $('voiceStatus').classList.add('hidden');
+    $('textSignBtn').disabled = false;
+    $('voiceErrorText').textContent = 'Network error. Is the server running?';
+    $('voiceError').classList.remove('hidden');
+  }
+}
+
+$('textSignBtn').addEventListener('click', handleTextSign);
+$('textSignInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); handleTextSign(); }
+});
+
+// ── Voice tab: language + translate + speak ───────────────────────────────────
+let voiceSelectedLanguage = 'english';
+let voiceCurrentText      = '';   // English text from latest voice/text input
+
+const voiceLangLabels = { english: 'English', hindi: 'Hindi', tamil: 'Tamil' };
+const voiceLangFlags  = { english: '🇬🇧', hindi: '🇮🇳', tamil: '🌺' };
+
+// Language pill toggle — re-translate immediately on change
+document.querySelectorAll('.voice-lang-pill').forEach(pill => {
+  pill.addEventListener('click', () => {
+    document.querySelectorAll('.voice-lang-pill').forEach(p => p.classList.remove('active'));
+    pill.classList.add('active');
+    voiceSelectedLanguage = pill.dataset.vlang;
+    $('voiceSelectedLangLabel').textContent = voiceLangLabels[voiceSelectedLanguage];
+    voiceUpdateTranslation();
+  });
+});
+
+// Translate voiceCurrentText into the selected language
+async function voiceUpdateTranslation() {
+  if (!voiceCurrentText.trim()) {
+    $('voiceTranslatedBox').classList.add('hidden');
+    return;
+  }
+  try {
+    const res  = await fetch('/api/translate-text', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ text: voiceCurrentText, language: voiceSelectedLanguage })
+    });
+    const data = await res.json();
+    if (data.translated) {
+      $('voiceTranslatedText').textContent      = data.translated;
+      $('voiceTranslatedLangLabel').textContent = voiceLangLabels[voiceSelectedLanguage];
+      $('voiceTranslatedLangFlag').textContent  = voiceLangFlags[voiceSelectedLanguage] || '';
+      $('voiceTranslatedBox').classList.remove('hidden');
+    }
+  } catch (e) { console.error(e); }
+}
+
+// Speak button
+$('voiceSpeakBtn').addEventListener('click', async () => {
+  if (!voiceCurrentText.trim()) return;
+  $('voiceSpeakStatus').classList.remove('hidden');
+  try {
+    await fetch('/api/speak-text', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ text: voiceCurrentText, language: voiceSelectedLanguage })
+    });
+    await voiceUpdateTranslation();
+  } catch (e) { console.error(e); }
+  setTimeout(() => $('voiceSpeakStatus').classList.add('hidden'), 4000);
+});
+
+
+</body>
+</html>

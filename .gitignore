@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+PyCache/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Large model/data files
+*.pth
+*.pt
+*.zip
+data/
+data.zip
+
+# IDE / OS
+.vscode/
+.idea/
+*.DS_Store
+Thumbs.db
+
+# Logs
+*.log
